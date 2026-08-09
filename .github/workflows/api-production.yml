@@ -1,0 +1,75 @@
+﻿name: Azure Cloud ERP API DevSecOps Pipeline
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'apps/api/**'
+      - '.github/workflows/api-production.yml'
+
+permissions:
+  id-token: write # Required for Azure OIDC authentication
+  contents: read
+
+concurrency:
+  group: api-production
+  cancel-in-progress: false
+
+jobs:
+  validate-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js Environment
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Install Dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma ORM Client
+        run: pnpm --filter @erp/api exec prisma generate
+
+      - name: Security Linting & Static Analysis
+        run: pnpm --filter @erp/api lint
+
+      - name: Run Automated Test Suite
+        run: pnpm --filter @erp/api test
+
+      - name: Build Application Package
+        run: pnpm --filter @erp/api build
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-package
+          path: artifacts/api.zip
+
+  deploy-azure:
+    needs: validate-and-build
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Download Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: api-package
+
+      - name: Passwordless OIDC Authentication to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy API Package to Azure App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: api-erp-uib-prod
+          package: api.zip
